@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Visualisasi Sebaran Toko - Single Page</title>
+
+  <!-- Tailwind CDN (for convenience) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet CSS/JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-sA+e2QmT2fH7h2e2k1g0n2G+YxX1N1b4b0x0p1XjG5k=" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-vQGxQbH1kqjGZQ6kzq1ZJp1M2a8b4p5Y5r9o+Y3UoNU=" crossorigin=""></script>
+
+  <!-- SheetJS (XLSX) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+
+  <!-- Turf (for centroid) -->
+  <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+
+  <style>
+    html,body,#app { height: 100%; }
+    #map { height: 60vh; min-height: 360px; }
+    /* small tweak for table */
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid #e5e7eb; text-align: left; font-size: 14px; }
+    th.sortable { cursor: pointer; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+  <div id="app" class="max-w-6xl mx-auto p-4">
+    <h1 class="text-2xl font-semibold mb-2">Visualisasi Sebaran Toko (Web)</h1>
+    <p class="text-sm text-slate-600 mb-4">
+      Upload CSV/XLSX atau masukkan link publik (Google Sheets CSV / GitHub raw). Lokasi toko di-demo-kan menggunakan centroid provinsi dari GeoJSON.
+    </p>
+
+    <div class="grid md:grid-cols-3 gap-4 mb-4">
+      <div class="md:col-span-1 space-y-3">
+        <div class="p-3 bg-white rounded shadow">
+          <h2 class="font-medium mb-2">1) Sumber Data</h2>
+          <input id="fileInput" type="file" accept=".csv,.xlsx,.xls" class="mb-2 w-full" />
+          <label class="text-xs text-slate-500">Atau masukkan URL publik (CSV/XLSX):</label>
+          <div class="flex gap-2 mt-1">
+            <input id="urlInput" type="text" placeholder="https://..." class="flex-1 border px-2 py-1 rounded" />
+            <button id="loadUrlBtn" class="px-3 py-1 bg-blue-600 text-white rounded">Load</button>
+          </div>
+          <div class="text-xs text-slate-500 mt-2">
+            Contoh Google Sheets CSV: https://docs.google.com/spreadsheets/d/ID/export?format=csv&gid=0 (Publish to web jika perlu)
+            <br />
+            Contoh GitHub raw: https://raw.githubusercontent.com/user/repo/branch/path/data.csv
+          </div>
+          <hr class="my-3" />
+          <button id="loadSampleBtn" class="w-full px-3 py-2 bg-emerald-600 text-white rounded">Load Sample Data</button>
+        </div>
+
+        <div class="p-3 bg-white rounded shadow">
+          <h2 class="font-medium mb-2">2) Filter</h2>
+          <div class="space-y-2">
+            <select id="provFilter" class="w-full border px-2 py-1 rounded">
+              <option value="">Semua Provinsi</option>
+            </select>
+            <select id="kotaFilter" class="w-full border px-2 py-1 rounded">
+              <option value="">Semua Kota</option>
+            </select>
+            <select id="merkFilter" class="w-full border px-2 py-1 rounded">
+              <option value="">Semua Merk</option>
+            </select>
+            <button id="resetFilters" class="w-full mt-2 px-3 py-1 bg-gray-200 rounded">Reset Filter</button>
+          </div>
+        </div>
+
+        <div class="p-3 bg-white rounded shadow text-sm">
+          <h3 class="font-medium">Ringkasan Per Provinsi</h3>
+          <div id="summary" class="mt-2 text-sm text-slate-700">
+            Belum ada data.
+          </div>
+        </div>
+      </div>
+
+      <div class="md:col-span-2">
+        <div class="p-3 bg-white rounded shadow mb-4">
+          <div id="map"></div>
+        </div>
+
+        <div class="p-3 bg-white rounded shadow">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="font-medium">Tabel Data</h3>
+            <div class="flex gap-2 items-center">
+              <input id="searchInput" type="search" placeholder="Cari..." class="border px-2 py-1 rounded" />
+              <button id="exportCsv" class="px-2 py-1 bg-blue-600 text-white rounded">Export CSV</button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table id="dataTable" class="min-w-full">
+              <thead>
+                <tr>
+                  <th class="sortable" data-key="nama_toko">Toko</th>
+                  <th class="sortable" data-key="provinsi">Provinsi</th>
+                  <th class="sortable" data-key="kota">Kota</th>
+                  <th class="sortable" data-key="merk">Merk</th>
+                  <th class="sortable" data-key="harga_lama">Harga Lama</th>
+                  <th class="sortable" data-key="harga_baru">Harga Baru</th>
+                  <th class="sortable" data-key="harga_sesuaian">Harga Sesuaian</th>
+                </tr>
+              </thead>
+              <tbody id="tableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="text-xs text-slate-500">
+      Catatan: jika marker tidak muncul—mungkin nama provinsi di data Anda tidak cocok dengan nama pada GeoJSON. Anda bisa edit file GeoJSON atau data agar ejaannya sama.
+    </div>
+  </div>
+
+<script>
+/* ==========================
+   Single-file web app logic
+   ==========================
+   - Menggunakan SheetJS untuk parse XLSX/CSV
+   - Mengambil GeoJSON provinsi dari GitHub (public)
+   - Menentukan centroid per provinsi dengan turf.centroid
+   - Memetakan toko ke centroid berdasarkan nama provinsi (case-insensitive)
+   - Normalize kolom agar bebas format (Nama Toko / nama_toko / Nama_Toko) dst.
+*/
+
+// --- Config & state ---
+const GEOJSON_URL = 'https://raw.githubusercontent.com/superpikar/indonesia-geojson/master/geojson/adm_prov.geojson'
+// jika URL di atas berubah, ganti ke source GeoJSON provinsi lain yang Anda percayai.
+
+let provincesGeo = null
+let provinceCentroids = {} // map nameLower -> [lng, lat]
+let stores = [] // array of normalized store objects
+let map, geoLayer, markerLayer
+let currentSort = { key: null, dir: 'asc' }
+
+// --- Helpers ---
+function normalizeRow(raw) {
+  // Map column names case-insensitively to standard keys
+  const keyMap = {}
+  Object.keys(raw).forEach(k => {
+    const nk = k.toString().trim().toLowerCase().replace(/[\s\-]+/g, '_')
+    keyMap[nk] = k
+  })
+  // attempt to find fields
+  function v(names) {
+    for (const n of names) {
+      if (keyMap[n]) return raw[keyMap[n]]
+    }
+    return ''
+  }
+  const out = {
+    nama_toko: (v(['nama_toko','nama','toko','nama_toko']))?.toString().trim(),
+    provinsi: (v(['provinsi','province','propinsi']))?.toString().trim(),
+    kota: (v(['kota','kabupaten','city','kota_kab']))?.toString().trim(),
+    merk: (v(['merk','brand']))?.toString().trim(),
+    harga_lama: parseNumber(v(['harga_lama','harga lama','old_price','price_old'])),
+    harga_baru: parseNumber(v(['harga_baru','harga baru','new_price','price_new'])),
+    harga_sesuaian: parseNumber(v(['harga_sesuaian','harga sesuaian','diff','selisih']))
+  }
+  return out
+}
+
+function parseNumber(x) {
+  if (x == null) return 0
+  const s = x.toString().replace(/[^\d\-\.,]/g,'').replace(',', '.')
+  const n = parseFloat(s)
+  return isNaN(n) ? 0 : n
+}
+
+function downloadCsv(filename, rows) {
+  if (!rows || rows.length === 0) return
+  const keys = Object.keys(rows[0])
+  const lines = [keys.join(',')]
+  for (const r of rows) {
+    const vals = keys.map(k => {
+      let v = r[k] ?? ''
+      v = v.toString().replace(/"/g, '""')
+      if (v.includes(',') || v.includes('"') || v.includes('\n')) v = `"${v}"`
+      return v
+    })
+    lines.push(vals.join(','))
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+// --- GeoJSON load & centroid computation ---
+async function loadProvincesGeo() {
+  try {
+    const res = await fetch(GEOJSON_URL)
+    if (!res.ok) throw new Error('Gagal load geojson: ' + res.status)
+    provincesGeo = await res.json()
+    // compute centroids per feature and map by various name props
+    provinceCentroids = {}
+    provincesGeo.features.forEach(f => {
+      // try common name properties
+      const props = f.properties || {}
+      const candidates = []
+      // push typical keys (adapt to actual geojson)
+      if (props.NAME_1) candidates.push(props.NAME_1)
+      if (props.name) candidates.push(props.name)
+      if (props.PROVINSI) candidates.push(props.PROVINSI)
+      if (props.WILAYAH) candidates.push(props.WILAYAH)
+      // fallback: join all property values
+      candidates.push(Object.values(props).join(' '))
+      // compute centroid
+      try {
+        const cent = turf.centroid(f)
+        const [lng, lat] = cent.geometry.coordinates
+        candidates.forEach(c => {
+          if (!c) return
+          const key = c.toString().trim().toLowerCase()
+          provinceCentroids[key] = [lat, lng] // note: store as [lat, lng] for Leaflet
+        })
+      } catch (e) {
+        console.warn('centroid fail', e)
+      }
+    })
+    // Also create a geoLayer on map if ready
+    if (map && provincesGeo) {
+      if (geoLayer) map.removeLayer(geoLayer)
+      geoLayer = L.geoJSON(provincesGeo, { style: { color: '#2563eb', weight: 1, fill: false } }).addTo(map)
+    }
+  } catch (err) {
+    console.error(err)
+    alert('Gagal memuat GeoJSON provinsi: ' + err.message)
+  }
+}
+
+// --- Map init ---
+function initMap() {
+  map = L.map('map', { center: [-2.5, 118], zoom: 5 })
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map)
+  markerLayer = L.layerGroup().addTo(map)
+  // load geojson
+  loadProvincesGeo()
+}
+
+// --- Attach coordinates to stores using province centroid ---
+function attachCoordsToStores(rows) {
+  return rows.map(r => {
+    const provKey = (r.provinsi || '').toString().trim().toLowerCase()
+    const coords = provinceCentroids[provKey] || null
+    return {
+      ...r,
+      _lat: coords ? coords[0] : null,
+      _lng: coords ? coords[1] : null
+    }
+  })
+}
+
+// --- Render markers & table & filters & summary ---
+function renderMarkers(list) {
+  markerLayer.clearLayers()
+  list.forEach(s => {
+    if (s._lat && s._lng) {
+      const m = L.marker([s._lat, s._lng]).addTo(markerLayer)
+      m.bindPopup(`
+        <div style="min-width:160px">
+          <strong>${escapeHtml(s.nama_toko)}</strong><br/>
+          Merk: ${escapeHtml(s.merk)}<br/>
+          Prov: ${escapeHtml(s.provinsi)}<br/>
+          Kota: ${escapeHtml(s.kota)}<br/>
+          Harga lama: ${s.harga_lama}<br/>
+          Harga baru: ${s.harga_baru}<br/>
+          Harga sesuaian: ${s.harga_sesuaian}
+        </div>
+      `)
+    }
+  })
+}
+
+function escapeHtml(s) {
+  if (!s) return ''
+  return s.toString().replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+}
+
+function renderFilters(list) {
+  const provSet = new Set()
+  const kotaSet = new Set()
+  const merkSet = new Set()
+  list.forEach(r => {
+    if (r.provinsi) provSet.add(r.provinsi)
+    if (r.kota) kotaSet.add(r.kota)
+    if (r.merk) merkSet.add(r.merk)
+  })
+  const provSel = document.getElementById('provFilter')
+  const kotaSel = document.getElementById('kotaFilter')
+  const merkSel = document.getElementById('merkFilter')
+  // helper to fill
+  function fill(sel, items, placeholder) {
+    const prev = sel.value
+    sel.innerHTML = `<option value="">${placeholder}</option>`
+    Array.from(items).sort().forEach(i => {
+      const opt = document.createElement('option'); opt.value = i; opt.textContent = i; sel.appendChild(opt)
+    })
+    sel.value = prev || ''
+  }
+  fill(provSel, provSet, 'Semua Provinsi')
+  fill(kotaSel, kotaSet, 'Semua Kota')
+  fill(merkSel, merkSet, 'Semua Merk')
+}
+
+function computeAggregates(list) {
+  const mapAgg = {}
+  list.forEach(r => {
+    const p = r.provinsi || 'Unknown'
+    if (!mapAgg[p]) mapAgg[p] = { count: 0, sumDiff: 0 }
+    mapAgg[p].count += 1
+    mapAgg[p].sumDiff += (Number(r.harga_baru || 0) - Number(r.harga_lama || 0))
+  })
+  return mapAgg
+}
+
+function renderSummary(list) {
+  const agg = computeAggregates(list)
+  const el = document.getElementById('summary')
+  if (Object.keys(agg).length === 0) {
+    el.innerHTML = 'Belum ada data.'
+    return
+  }
+  el.innerHTML = ''
+  Object.entries(agg).forEach(([prov, data]) => {
+    const div = document.createElement('div')
+    div.className = 'mb-1'
+    const avg = (data.count === 0) ? 0 : (data.sumDiff / data.count)
+    div.innerHTML = `<strong>${prov}</strong> — Jumlah toko: ${data.count}, Rata-rata selisih: ${avg.toFixed(2)}`
+    el.appendChild(div)
+  })
+}
+
+function renderTable(list) {
+  const tbody = document.getElementById('tableBody')
+  tbody.innerHTML = ''
+  list.forEach(r => {
+    const tr = document.createElement('tr')
+    tr.innerHTML = `
+      <td>${escapeHtml(r.nama_toko)}</td>
+      <td>${escapeHtml(r.provinsi)}</td>
+      <td>${escapeHtml(r.kota)}</td>
+      <td>${escapeHtml(r.merk)}</td>
+      <td>${r.harga_lama}</td>
+      <td>${r.harga_baru}</td>
+      <td>${r.harga_sesuaian}</td>
+    `
+    tbody.appendChild(tr)
+  })
+}
+
+// --- Filtering & searching & sorting pipeline ---
+function applyAll() {
+  const prov = document.getElementById('provFilter').value
+  const kota = document.getElementById('kotaFilter').value
+  const merk = document.getElementById('merkFilter').value
+  const q = document.getElementById('searchInput').value.trim().toLowerCase()
+
+  let filtered = stores.slice()
+  if (prov) filtered = filtered.filter(s => (s.provinsi || '').toLowerCase() === prov.toLowerCase())
+  if (kota) filtered = filtered.filter(s => (s.kota || '').toLowerCase() === kota.toLowerCase())
+  if (merk) filtered = filtered.filter(s => (s.merk || '').toLowerCase() === merk.toLowerCase())
+  if (q) {
+    filtered = filtered.filter(s => {
+      return Object.values(s).join(' ').toLowerCase().includes(q)
+    })
+  }
+  // sorting
+  if (currentSort.key) {
+    const { key, dir } = currentSort
+    filtered.sort((a,b) => {
+      const A = (a[key] ?? '')
+      const B = (b[key] ?? '')
+      if (!isNaN(parseFloat(A)) && !isNaN(parseFloat(B))) {
+        return dir === 'asc' ? (A - B) : (B - A)
+      }
+      return dir === 'asc' ? (A.toString().localeCompare(B.toString())) : (B.toString().localeCompare(A.toString()))
+    })
+  }
+
+  renderMarkers(filtered)
+  renderTable(filtered)
+  renderSummary(filtered)
+}
+
+// --- Parsing: file or url using SheetJS ---
+async function parseFile(file) {
+  // reads File object (csv/xlsx)
+  const arrayBuffer = await file.arrayBuffer()
+  // try to read as binary
+  let wb
+  try {
+    wb = XLSX.read(arrayBuffer, { type: 'array' })
+  } catch (e) {
+    // fallback: try reading as text (CSV)
+    const text = new TextDecoder().decode(arrayBuffer)
+    wb = XLSX.read(text, { type: 'string' })
+  }
+  const sheetName = wb.SheetNames[0]
+  const data = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' })
+  return data
+}
+
+async function parseUrl(url) {
+  // try to fetch; decide binary/text by extension
+  const lower = url.split('?')[0].toLowerCase()
+  try {
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.includes('format=xlsx')) {
+      const res = await fetch(url)
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      const ab = await res.arrayBuffer()
+      const wb = XLSX.read(ab, { type: 'array' })
+      const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' })
+      return data
+    } else {
+      // text (CSV)
+      const res = await fetch(url)
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      const`*
+
